@@ -166,7 +166,14 @@ jobs:
           cd data-store
           git config user.name "investment-research-bot"
           git config user.email "investment-research-bot@local"
-          git add -f data/heartbeat.json data/ledger.db state/last_analysis.json state/last_analysis.md 2>/dev/null || true
+          # 账本与心跳必须回写：单独 add。state 文件只在深研/辩论派发时
+          # 存在，绝不能跟账本写在同一条 git add 里——git add 遇不存在的
+          # pathspec 会整批失败、一个文件都暂存不了（2026-11-23 根因：
+          # 自 11 月 11 日双仓上线后，每轮回写都因此静默失败，账本从未
+          # 提交，门控读到的永远是空账本，每日上限/冷却/去重全部失效）。
+          git add -f data/heartbeat.json data/ledger.db
+          git add -f state/last_analysis.json state/last_analysis.md 2>/dev/null || true
+          git diff --cached --name-only
           git diff --cached --quiet && echo "状态无变化，不提交" && exit 0
           git commit -m "chore: monitor heartbeat $(date -u +%Y-%m-%dT%H:%M:%SZ)"
           git pull --rebase
