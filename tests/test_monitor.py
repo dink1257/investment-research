@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import tempfile
+from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -239,6 +240,66 @@ def main():
         assert s_c["blocked"] == {"cooldown": 1}, s_c
     finally:
         mon.gates.in_trading_session = _orig_session
+
+    # ---- 辩论结论收紧（2026-11-27 用户定）：合规升级照常推结论 ----
+    # 当日 40 分钟前已有 1 次 5.0%（1 档）触发；现价再变到 10.0%
+    # （2 档），冷却（30 分钟）已过、档位不同去重不拦，升级放行，
+    # 辩论照常跑、结论照常推。午夜附近跑测试时 40 分钟前可能跨日，
+    # 此时退化为首次触发，结论照常推，只是不再断言 triggers_today_before。
+    _now = datetime.now(mon.BEIJING)
+    _first = _now - timedelta(minutes=40)
+    _expected_before = 1 if _first.date() == _now.date() else 0
+    conn9 = ledger_mod.init_db(":memory:")
+    ledger_mod.record_snapshot(conn9, _first.isoformat(),
+                               "BTC-USD", "比特币", 105.0, 100.0, 5.0,
+                               "regular", "yahoo")
+    ledger_mod.record_alert(conn9, _first.isoformat(),
+                            "BTC-USD", "regular", 5.0,
+                            "异动提醒：比特币", pushed=1)
+    mon.fetch_symbol = lambda s, proxies=None: (
+        {"symbol": s, "price": 110.0, "prev_close": 100.0, "pct": 10.0,
+         "source": "yahoo"}, False, False)
+    mon.debate_mod.run_debate = lambda *a, **k: {
+        "verdict": verdict, "cost_rmb": 0.07, "blocked": None}
+    s_up = mon.run_cycle(make_config(hb), conn9, ["BTC-USD"], dry_run=True)
+    assert s_up["alerts"] == [{"symbol": "BTC-USD", "level": "emergency",
+                               "move": 10.0, "unit": "pct",
+                               "triggers_today_before": _expected_before}], \
+        s_up
+    assert s_up["debates_run"] == 1, s_up
+    assert s_up["verdicts_dry_run"] == 1, s_up
+    assert s_up["verdicts_skipped"] == 0, s_up
+
+    # ---- 辩论结论收紧（2026-11-27 用户定）：非首次非升级不开辩论 ----
+    # 用桩把 is_first_or_upgrade 钉成 False：首次触发照常推异动，但
+    # 不跑辩论、不推结论，verdicts_skipped 记 1 条；且 run_debate 完全
+    # 没被调用（省一次 LLM 调用）。判定逻辑本身在 test_gates 里直测。
+    _orig_verdict_gate = mon.gates.is_first_or_upgrade
+    _called = []
+
+    def _debate_spy(*a, **k):
+        _called.append(1)
+        return {"verdict": verdict, "cost_rmb": 0.07, "blocked": None}
+
+    mon.gates.is_first_or_upgrade = lambda *a, **k: False
+    mon.debate_mod.run_debate = _debate_spy
+    try:
+        mon.fetch_symbol = lambda s, proxies=None: (
+            {"symbol": s, "price": 105.0, "prev_close": 100.0, "pct": 5.0,
+             "source": "yahoo"}, False, False)
+        conn10 = ledger_mod.init_db(":memory:")
+        s_skip = mon.run_cycle(make_config(hb), conn10, ["BTC-USD"],
+                               dry_run=True)
+        assert s_skip["dry_run_alerts"] == 1, s_skip
+        assert s_skip["debates_run"] == 0, s_skip
+        assert s_skip["verdicts_dry_run"] == 0, s_skip
+        assert s_skip["verdicts_skipped"] == 1, s_skip
+        assert s_skip["verdicts_skipped_list"] == [{
+            "symbol": "BTC-USD", "level": "regular", "move": 5.0,
+            "unit": "pct", "triggers_today_before": 0}], s_skip
+        assert _called == [], s_skip
+    finally:
+        mon.gates.is_first_or_upgrade = _orig_verdict_gate
     print("test_monitor: all passed")
 
 
