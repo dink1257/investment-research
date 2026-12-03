@@ -9,6 +9,9 @@
   期货/外汇工作日放行、周末拦截；加密货币全天放行。
   缺口（Week 3 补交易日历）：现阶段只判周末与时段，不判节假日。
 - daily_limit：同标的当日已推 >= gate_chain.daily_limit（缺省 3）时拦截。
+  期货（futures_fx）单独规则（2026-11-27 用户定）：第 2 次只认升级
+  （变动 ≥2 倍常规阈值且档位高于上次），move 或阈值缺失时直接拦
+  下——时间到了本身不是第二次推送的理由。
 - cooldown：同标的上次预警距今 < gate_chain.cooldown_minutes（缺省 30）时拦截。
 - dedup：同标的同级别在 budget.dedup_hours（缺省 2）小时内已推过时拦截。
 - quiet_hours：未配置时恒过；配置为 [start, end)（北京时间小时）时，
@@ -114,6 +117,23 @@ def evaluate(config, conn, symbol, level, symbol_cfg=None, now=None,
             n = count_trigger_alerts_today(conn, symbol, today)
             if n >= limit:
                 return False, "daily_limit"
+            if n == 1 and classify_market(symbol) == "futures_fx":
+                # 期货单独规则（2026-11-27 用户定）：首次推一次，第二
+                # 次只认升级（变动 ≥2 倍常规阈值且档位高于上次）。move
+                # 或阈值缺失时直接拦下——“时间到了”本身不是第二次推
+                # 送的理由：冷却 30 分钟、去重 2 小时过期后，同档位重
+                # 新越阈值也不能单独放行第二次推送。
+                regular = cfg.get("regular_bp") if is_bp else cfg.get(
+                    "regular")
+                if move is None or not regular:
+                    return False, "futures_escalation"
+                cur_band = 2 if abs(move) >= 2 * regular else 1
+                last = get_last_trigger_alert(conn, symbol)
+                if last is None or last[1] is None:
+                    return False, "futures_escalation"
+                last_band = 2 if abs(last[1]) >= 2 * regular else 1
+                if cur_band < 2 or cur_band <= last_band:
+                    return False, "futures_escalation"
             if n == 1 and move is not None:
                 regular = cfg.get("regular_bp") if is_bp else cfg.get(
                     "regular")
@@ -149,3 +169,30 @@ def evaluate(config, conn, symbol, level, symbol_cfg=None, now=None,
                 if in_quiet:
                     return False, "quiet_hours"
     return True, None
+
+
+def is_first_or_upgrade(conn, symbol, move, is_bp, symbol_cfg, n_today):
+    """该触发是否值得推辩论结论（2026-11-27 用户定）：当日首次触发，
+    或第 2 次合规升级（变动 ≥2 倍常规阈值且档位高于上次）。常规重复
+    触发只推异动、不开辩论（也省一次 LLM 调用）。
+    n_today 是门控评估前当日已触发次数——调用方必须在记本次账本前
+    传入，否则刚记的这条会被当成“上次触发”，升级永远算不出来。
+    与 daily_limit 的两档规则用同一档位算法；move 或阈值缺失时按
+    “不是升级”算（只在首次触发时推结论）。"""
+    if n_today == 0:
+        return True
+    if n_today != 1 or move is None:
+        return False
+    regular = symbol_cfg.get("regular_bp") if is_bp else symbol_cfg.get(
+        "regular")
+    if not regular:
+        return False
+    cur_band = 2 if abs(move) >= 2 * regular else 1
+    if cur_band < 2:
+        return False
+    from ledger.ledger import get_last_trigger_alert
+    last = get_last_trigger_alert(conn, symbol)
+    if last is None or last[1] is None:
+        return False
+    last_band = 2 if abs(last[1]) >= 2 * regular else 1
+    return cur_band > last_band
