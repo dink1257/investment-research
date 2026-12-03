@@ -76,6 +76,7 @@ def run_cycle(config, conn, symbols, dry_run=False, workers=10):
                "debates_run": 0, "debates_blocked": {},
                "debates_errored": 0, "verdicts_pushed": 0,
                "verdicts_dry_run": 0, "stale_skipped": 0,
+               "verdicts_skipped": 0, "verdicts_skipped_list": [],
                # 逐标的明细（2026-11-21：摘要只有计数，查不出哪几
                # 个标的重复告警）：每轮发了谁、拦了谁、当日第几次。
                "alerts": [], "blocked_list": [], "verdicts": []}
@@ -136,6 +137,12 @@ def run_cycle(config, conn, symbols, dry_run=False, workers=10):
                 "level": level, "move": move, "unit": unit,
                 "triggers_today": n_today})
             continue
+        # 辩论结论收紧（2026-11-27 用户定）：只在首次触发或合规升级时
+        # 推结论；常规重复触发只推异动、不开辩论（也省一次 LLM 调用）。
+        # 必须在记本次账本前算：记完后 get_last_trigger_alert 会拿到
+        # 本次触发，升级永远算不出来。
+        verdict_allowed = gates.is_first_or_upgrade(
+            conn, symbol, move, cfg.get("unit") == "bp", cfg, n_today)
         if cfg.get("unit") == "bp":
             move_txt = f"{move:+.0f}bp（常规 ±{cfg['regular_bp']}bp / " \
                        f"紧急 ±{cfg['emergency_bp']}bp）"
@@ -168,6 +175,12 @@ def run_cycle(config, conn, symbols, dry_run=False, workers=10):
             summary["errors"].append(f"{symbol}: 推送全部失败（{level}）")
         # 辩论（方案 §3.1 第 5-7 步）：过门控的触发才开辩论；结论写账本
         # （run_debate 内已记）后再分级推送。预算/去重拦截不记 error。
+        if not verdict_allowed:
+            summary["verdicts_skipped"] += 1
+            summary["verdicts_skipped_list"].append({
+                "symbol": symbol, "level": level, "move": move,
+                "unit": unit, "triggers_today_before": n_today})
+            continue
         debate_res = debate_mod.run_debate(
             conn, config, symbol, name, move_txt, level, move,
             is_bp=(cfg.get("unit") == "bp"), now=now)
