@@ -82,6 +82,15 @@ def add_judgment(conn, kind, symbol, ts):
     ledger_mod.record_judgment(conn, ts, kind, symbol, "t", "{}", 0.0)
 
 
+def _seed_cause(conn):
+    """给空账本塞一条哨兵重要项，否则 no_cause_marginal 门（2026-11-13 加的
+    实质性门：常规档、无诱因、变动 <1.5 倍阈值不开辩论）会拦住常规档辩论。
+    测试写在门之前，账本是空的，门一拦测试就停在 142 行。"""
+    ledger_mod.record_sentinel(conn, NOW.isoformat(), "300750.SZ",
+                               "test", "宁德时代：三季报业绩预告",
+                               "important")
+
+
 def main():
     cfg = make_config()
 
@@ -134,7 +143,9 @@ def main():
     assert res["blocked"] == "debate_dedup_2h" and mock.calls == 0, res
 
     # ---- 辩论正常 + 低信心降级 + 解析重试 ----
+    # 常规档辩论需先给账本塞诱因（见 _seed_cause），否则 no_cause_marginal 门拦住。
     conn = ledger_mod.init_db(":memory:")
+    _seed_cause(conn)
     mock = MockLLM([DEBATE_OK])
     res = debate_mod.run_debate(conn, cfg, "300750.SZ", "宁德时代",
                                 "+5.0%", "regular", 5.0, now=NOW,
@@ -143,6 +154,7 @@ def main():
         res["verdict"], res
     assert ledger_mod.count_judgments(conn, "debate", "2026-10-27") == 1
     conn = ledger_mod.init_db(":memory:")
+    _seed_cause(conn)
     mock = MockLLM([DEBATE_LOW])
     res = debate_mod.run_debate(conn, cfg, "300750.SZ", "宁德时代",
                                 "+5.0%", "regular", 5.0, now=NOW,
@@ -150,12 +162,14 @@ def main():
     assert res["verdict"]["downgraded"] is True and \
         res["verdict"]["effective_stance"] == "观望", res
     conn = ledger_mod.init_db(":memory:")
+    _seed_cause(conn)
     mock = MockLLM(["not json at all", DEBATE_OK])
     res = debate_mod.run_debate(conn, cfg, "300750.SZ", "宁德时代",
                                 "+5.0%", "regular", 5.0, now=NOW,
                                 llm_call=mock)
     assert mock.calls == 2 and res["verdict"]["confidence"] == 4, res
     conn = ledger_mod.init_db(":memory:")
+    _seed_cause(conn)
     mock = MockLLM(["garbage", "garbage"])
     res = debate_mod.run_debate(conn, cfg, "300750.SZ", "宁德时代",
                                 "+5.0%", "regular", 5.0, now=NOW,
@@ -256,6 +270,7 @@ def main():
 
     # ---- 集成：触发 -> 辩论（mock）-> 账本 -> 推送 dry-run ----
     conn = ledger_mod.init_db(":memory:")
+    _seed_cause(conn)
     mock = MockLLM([DEBATE_OK])
     res = debate_mod.run_debate(conn, cfg, "300750.SZ", "宁德时代",
                                 "+5.0%", "regular", 5.0, now=NOW,
