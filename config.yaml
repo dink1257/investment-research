@@ -521,6 +521,13 @@ sentinel:
     routine:
     - 日常公告
     - 调研纪要
+  # 回购分级（2026-12-04 用户定）：回购不再一律 important，按市值比例分级。
+  # 比例 >= 0.2% 或金额 > 5 亿元即 important，否则只记账；计划按金额
+  # 上限算、进度按累计（或当次）算；比例优先用公告自带的占总股本%，
+  # 没有才用金额 / 总市值算（总市值一轮取一次，取不到时只用金额规则）。
+  buyback:
+    ratio_threshold: 0.002
+    amount_threshold_yuan: 500000000
 gate_chain:
   order:
   - enabled
