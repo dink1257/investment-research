@@ -65,8 +65,45 @@ def _yahoo_chart(symbol):
     return None
 
 
+def _compute_vol_ratio(chart_result):
+    """从 Yahoo 日K与 meta 计算相对前几日日均成交量的量比（无额外网络请求）。"""
+    try:
+        quote = (chart_result.get("indicators", {}).get("quote") or [{}])[0]
+        vols = [v for v in (quote.get("volume") or []) if v is not None and v > 0]
+        meta_vol = chart_result.get("meta", {}).get("regularMarketVolume")
+        if _in_session(chart_result) and meta_vol and meta_vol > 0:
+            cur_vol = float(meta_vol)
+            hist_vols = vols[:-1] if len(vols) >= 2 else vols
+        else:
+            if len(vols) < 2:
+                return None
+            cur_vol = float(vols[-1])
+            hist_vols = vols[:-1]
+        if not hist_vols:
+            return None
+        avg_prev = sum(hist_vols) / len(hist_vols)
+        if avg_prev <= 0:
+            return None
+        return round(cur_vol / avg_prev, 2)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def benchmark_for_symbol(symbol):
+    """返回该标的对应的大盘基准 (benchmark_symbol, benchmark_name)，无则 (None, None)。"""
+    if symbol.endswith((".SS", ".SZ")):
+        return "000300.SS", "沪深300"
+    if symbol.endswith(".HK"):
+        return "^HSI", "恒生指数"
+    if (not symbol.startswith("^")
+            and not symbol.endswith(("=F", "=X", "-USD"))
+            and symbol != "DX-Y.NYB"):
+        return "^GSPC", "标普500"
+    return None, None
+
+
 def fetch_yahoo(symbol):
-    """Yahoo v8：返回 {symbol, price, prev_close, pct, source}。
+    """Yahoo v8：返回 {symbol, price, prev_close, pct, source, vol_ratio}。
 
     现价：盘中取 meta 实时价，盘后/盘前取最后一根收盘价；
     前收：恒取倒数第二根（上一完整交易日）；涨跌幅本地重算。
@@ -87,7 +124,8 @@ def fetch_yahoo(symbol):
     if price is None:
         raise QuoteError(f"Yahoo 现价无法获取：{symbol}")
     return {"symbol": symbol, "price": price, "prev_close": prev,
-            "pct": (price - prev) / prev * 100.0, "source": "yahoo"}
+            "pct": (price - prev) / prev * 100.0, "source": "yahoo",
+            "vol_ratio": _compute_vol_ratio(result)}
 
 
 def _tencent_code(symbol):
@@ -117,7 +155,8 @@ def fetch_tencent(symbol):
     if prev == 0:
         raise QuoteError(f"腾讯昨收为 0：{symbol}")
     return {"symbol": symbol, "price": price, "prev_close": prev,
-            "pct": (price - prev) / prev * 100.0, "source": "tencent"}
+            "pct": (price - prev) / prev * 100.0, "source": "tencent",
+            "vol_ratio": None}
 
 
 def fetch(symbol):

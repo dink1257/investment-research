@@ -18,8 +18,18 @@ import urllib.request
 
 BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 MODEL = "qwen3.8-flash"
+ALLOWED_MODELS = {"qwen3.8-flash", "deepseek-flash"}
 PRICE = {"in_miss": 0.8 / 1e6, "in_hit": 0.1 / 1e6, "out": 2.7 / 1e6}
 SYSTEM_PROMPT = "你是投资研判系统的分析模块，只输出 JSON。"
+
+
+def validate_model(model_name):
+    """模型白名单门禁：防止未定价模型触发 New API 37.5 倍暗计价。"""
+    if model_name not in ALLOWED_MODELS:
+        raise ValueError(
+            f"模型 {model_name!r} 不在白名单 {sorted(ALLOWED_MODELS)} 内，已拦截"
+        )
+    return model_name
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -52,18 +62,20 @@ def _apply_auth(req):
                              allowed_hosts=["dashscope.aliyuncs.com"])
 
 
-def call_qwen(system_prompt, user_text, max_tokens, temperature=0.2):
+def call_qwen(system_prompt, user_text, max_tokens, temperature=0.2,
+              enable_thinking=True, model=None):
     """调一次 Qwen。返回 (text, usage, cost_rmb)。
     usage: {prompt_tokens, cached_tokens, output_tokens}。"""
+    target_model = validate_model(model or MODEL)
     body = {
-        "model": MODEL,
+        "model": target_model,
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_text},
         ],
         "max_tokens": max_tokens,
         "temperature": temperature,
-        "enable_thinking": True,
+        "enable_thinking": bool(enable_thinking),
     }
     req = urllib.request.Request(
         BASE_URL + "/chat/completions",
@@ -75,6 +87,16 @@ def call_qwen(system_prompt, user_text, max_tokens, temperature=0.2):
     opener = urllib.request.build_opener(NoRedirect())
     with opener.open(req, timeout=180) as resp:
         data = _read_json(resp)
+    choices = data.get("choices") or []
+    if not choices:
+        raise ValueError("LLM 响应缺少 choices")
+    choice = choices[0]
+    finish_reason = choice.get("finish_reason")
+    if finish_reason is not None and finish_reason != "stop":
+        raise ValueError(f"LLM 未正常结束：finish_reason={finish_reason}")
+    text = (choice.get("message", {}).get("content") or "")
+    if not text.strip():
+        raise ValueError("LLM 返回空正文")
     usage_raw = data.get("usage", {}) or {}
     detail = usage_raw.get("prompt_tokens_details", {}) or {}
     usage = {
@@ -86,7 +108,6 @@ def call_qwen(system_prompt, user_text, max_tokens, temperature=0.2):
             * PRICE["in_miss"]
             + usage["cached_tokens"] * PRICE["in_hit"]
             + usage["output_tokens"] * PRICE["out"])
-    text = (data["choices"][0]["message"].get("content") or "")
     return text, usage, round(cost, 4)
 
 

@@ -175,7 +175,7 @@ def main():
     assert rows5[1][1] == 1, rows5[1]
     text = mon._format_verdict("比特币", "BTC-USD", "regular",
                                "+5.00%（常规 ±4.5% / 紧急 ±6.6%）", verdict)
-    assert "信心 4/5" in text and "不确定项" in text, text
+    assert "信心 4/5" in text and "行动边界" in text, text
 
     # ---- 辩论驱动：预算拦截 -> 只计 blocked，不推结论 ----
     mon.debate_mod.run_debate = lambda *a, **k: {
